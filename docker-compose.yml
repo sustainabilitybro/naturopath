@@ -1,0 +1,156 @@
+# Global Natural Remedies Database - Docker Compose Configuration
+# Multi-service deployment with PostgreSQL, Redis, and Nginx
+
+version: '3.8'
+
+services:
+  # ================================
+  # PostgreSQL Database
+  # ================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: remedies-db-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-remedies_db}
+      POSTGRES_USER: ${POSTGRES_USER:-remedies_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_in_production}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-scripts:/docker-entrypoint-initdb.d
+    # SECURITY FIX: Ports removed to prevent external access
+    # ports:
+    #   - "5432:5432"
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-remedies_user} -d ${POSTGRES_DB:-remedies_db}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - remedies-network
+
+  # ================================
+  # Redis Cache
+  # ================================
+  redis:
+    image: redis:7-alpine
+    container_name: remedies-db-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    # SECURITY FIX: Ports removed to prevent external access
+    # ports:
+    #   - "6379:6379"
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - remedies-network
+
+  # ================================
+  # Backend API
+  # ================================
+  backend:
+    build:
+      context: .
+      target: backend-base
+    container_name: remedies-db-backend
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-remedies_user}:${POSTGRES_PASSWORD:-changeme_in_production}@postgres:5432/${POSTGRES_DB:-remedies_db}
+      - REDIS_URL=redis://redis:6379/0
+      - NCBI_API_KEY=${NCBI_API_KEY:-}
+      - ENV=production
+      - LOG_LEVEL=info
+      # Allow allowed origins to be set via env or default to safe list
+      - CORS_ORIGINS=${CORS_ORIGINS:-https://ai.altlaboratories.com,https://globalremedies.org}
+    volumes:
+      - ./backend/data:/app/data
+      - /root/organic-os-markdowns:/app/markdowns:ro
+    ports:
+      - "8000:8000"
+    command: gunicorn main:app --workers 4 --worker-class uvicorn.workers.UvicornWorker --bind 0.0.0.0:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/api/v1/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - remedies-network
+
+  # ================================
+  # Frontend (Nginx)
+  # ================================
+  frontend:
+    build:
+      context: .
+      target: frontend
+    container_name: remedies-db-frontend
+    restart: unless-stopped
+    ports:
+      - "8082:80"
+      - "4443:443"
+    volumes:
+      - ./certs:/etc/nginx/certs:ro
+      - ./certs-data:/var/www/certbot:ro
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - backend
+    networks:
+      - remedies-network
+
+  # ================================
+  # Certbot (SSL Certificates)
+  # ================================
+  certbot:
+    image: certbot/certbot
+    container_name: remedies-db-certbot
+    volumes:
+      - ./certs:/etc/letsencrypt
+      - ./certs-data:/var/www/certbot
+    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do certbot renew; sleep 12h & wait $${!}; done;'"
+    networks:
+      - remedies-network
+
+  # ================================
+  # Backup Service (scheduled)
+  # ================================
+  backup:
+    image: postgres:16-alpine
+    container_name: remedies-db-backup
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-remedies_db}
+      POSTGRES_USER: ${POSTGRES_USER:-remedies_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_in_production}
+      BACKUP_RETENTION_DAYS: 30
+      GPG_PASSPHRASE: ${GPG_PASSPHRASE:-change_me_to_something_secure}
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup.sh:/backup.sh:ro
+    entrypoint: [ "/bin/sh", "-c" ]
+    command:
+      - |
+        apk add --no-cache dcron gnupg
+        echo "0 2 * * * /backup.sh >> /var/log/cron.log 2>&1" > /etc/crontabs/root
+        crond -f -l 8
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - remedies-network
+
+networks:
+  remedies-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:

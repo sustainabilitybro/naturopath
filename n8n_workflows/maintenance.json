@@ -1,0 +1,51 @@
+{
+    "name": "Global Remedies Maintenance",
+    "nodes": [
+        {
+            "parameters": {
+                "rule": {
+                    "interval": [
+                        {
+                            "field": "cronExpression",
+                            "expression": "0 0 * * *"
+                        }
+                    ]
+                }
+            },
+            "type": "n8n-nodes-base.scheduleTrigger",
+            "typeVersion": 1,
+            "position": [
+                250,
+                300
+            ],
+            "id": "schedule-trigger",
+            "name": "Daily at Midnight"
+        },
+        {
+            "parameters": {
+                "command": "python /app/backend/scripts/maximize_remedies.py && /app/scripts/backup.sh"
+            },
+            "type": "n8n-nodes-base.executeCommand",
+            "typeVersion": 1,
+            "position": [
+                450,
+                300
+            ],
+            "id": "run-maintenance-scripts",
+            "name": "Run Maintenance Scripts"
+        }
+    ],
+    "connections": {
+        "Daily at Midnight": {
+            "main": [
+                [
+                    {
+                        "node": "Run Maintenance Scripts",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    }
+}
